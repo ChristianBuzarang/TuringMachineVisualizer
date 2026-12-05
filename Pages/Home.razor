@@ -3,37 +3,70 @@
 @using TuringMachineVisualizer.Models
 @using TuringMachineVisualizer.Services
 @inject SupabaseService Supabase
+@inject MachineStateService MachineState
 @inject NavigationManager Nav
 @implements IDisposable
 
-<PageTitle>Visualizer arena</PageTitle>
+<PageTitle>Visualizer — Turing Studio</PageTitle>
 
 <div class="stage">
     <div class="page-head">
         <h1>Visualizer arena</h1>
-        <p class="muted">Pick a machine, load an input, then step through it one transition at a time.</p>
+        <p class="muted">Select a problem type &amp; rule set, enter your inputs (with Σ), and step through the machine.</p>
     </div>
 
+    @* ── Toolbar ── *@
     <div class="toolbar panel">
         <div class="preset-group">
-            <label for="presetSelect">Machine</label>
+            <label for="presetSelect">Problem &amp; Rules</label>
             <select id="presetSelect" @onchange="OnPresetChanged">
-                <option value="abb">a/b Inverter (#abb# → #baa#)</option>
-                @foreach (var m in _savedMachines)
+                @foreach (var pt in Enum.GetValues<ProblemType>())
                 {
-                    <option value="saved:@m.Id">[Saved] @m.Title</option>
+                    var group = Presets.All.Where(p => p.ProblemType == pt).ToList();
+                    if (group.Count > 0)
+                    {
+                        <optgroup label="@ProblemTypeInfo.Label(pt)">
+                            @foreach (var p in group)
+                            {
+                                <option value="preset:@p.Title" selected="@(_activeMachine.Title == p.Title && _selectedSavedId == 0)">
+                                    @p.Title
+                                </option>
+                            }
+                        </optgroup>
+                    }
+                }
+                @if (_savedMachines.Count > 0)
+                {
+                    <optgroup label="My Saved Machines">
+                        @foreach (var m in _savedMachines)
+                        {
+                            <option value="saved:@m.Id" selected="@(_selectedSavedId == m.Id)">
+                                @m.Title
+                            </option>
+                        }
+                    </optgroup>
                 }
             </select>
         </div>
 
         <div class="account-group">
+            <span class="db-ping @(_dbOk ? "ok" : "bad")" title="@(_dbOk ? "Supabase connected" : "Supabase unreachable")">
+                ● @(_dbOk ? "DB" : "DB offline")
+            </span>
+
             @if (Supabase.IsAuthenticated)
             {
                 <span class="user-tag">@Supabase.CurrentUser?.Email</span>
                 <button type="button" @onclick="SaveCurrentMachine" disabled="@_isSaving">
-                    @(_isSaving ? "Saving..." : "Save machine")
+                    @(_isSaving ? "Saving…" : "💾 Save")
                 </button>
-                <button type="button" class="ghost" @onclick="SignOut">Sign out</button>
+                @if (_selectedSavedId > 0)
+                {
+                    <button type="button" class="ghost danger" @onclick="DeleteCurrent" disabled="@_isDeleting">
+                        @(_isDeleting ? "Deleting…" : "🗑 Delete")
+                    </button>
+                }
+                <button type="button" class="danger" @onclick="SignOut">Sign out</button>
             }
             else
             {
@@ -44,21 +77,29 @@
 
     @if (!string.IsNullOrWhiteSpace(_statusBanner))
     {
-        <div class="banner" role="status">@_statusBanner</div>
+        <div class="banner @_bannerClass" role="status">@_statusBanner</div>
     }
 
-    <TapeView Definition="_activeMachine" />
+    <TapeView Definition="_activeMachine" OnHalted="OnHalted" />
 </div>
 
 @code {
     private MachineDefinition _activeMachine = Presets.AbbInverter;
     private List<SavedMachineRecord> _savedMachines = new();
     private string _statusBanner = "";
+    private string _bannerClass  = "";
     private bool _isSaving;
+    private bool _isDeleting;
+    private bool _dbOk = true;
+    private long _selectedSavedId = 0;
 
     protected override async Task OnInitializedAsync()
     {
-        Supabase.AuthStateChanged += OnAuthChanged;
+        _activeMachine = MachineState.ActiveDefinition;
+        Supabase.AuthStateChanged   += OnAuthChanged;
+        MachineState.MachineChanged += OnMachineStateChanged;
+
+        _dbOk = await Supabase.PingAsync();
         await RefreshSavedMachinesAsync();
     }
 
@@ -68,32 +109,38 @@
         await InvokeAsync(StateHasChanged);
     }
 
+    private async void OnMachineStateChanged()
+    {
+        _activeMachine   = MachineState.ActiveDefinition;
+        _selectedSavedId = 0;
+        await InvokeAsync(StateHasChanged);
+    }
+
     private async Task RefreshSavedMachinesAsync()
     {
-        if (!Supabase.IsAuthenticated)
-        {
-            _savedMachines = new();
-            return;
-        }
-
-        try
-        {
-            _savedMachines = await Supabase.GetMyMachinesAsync();
-        }
-        catch (Exception ex)
-        {
-            _statusBanner = $"Could not load saved machines: {ex.Message}";
-        }
+        if (!Supabase.IsAuthenticated) { _savedMachines = new(); return; }
+        var (machines, err) = await Supabase.GetMyMachinesAsync();
+        if (err is not null)
+            ShowBanner($"Could not load saved machines: {err}", "error");
+        else
+            _savedMachines = machines;
     }
 
     private void OnPresetChanged(ChangeEventArgs e)
     {
         var val = e.Value?.ToString() ?? "";
         _statusBanner = "";
+        _selectedSavedId = 0;
 
-        if (val == "abb")
+        if (val.StartsWith("preset:"))
         {
-            _activeMachine = Presets.AbbInverter;
+            var title = val["preset:".Length..];
+            var match = Presets.All.FirstOrDefault(p => p.Title == title);
+            if (match is not null)
+            {
+                _activeMachine = match;
+                MachineState.Select(match);
+            }
             return;
         }
 
@@ -102,7 +149,11 @@
             var match = _savedMachines.FirstOrDefault(m => m.Id == id);
             if (match is not null)
             {
-                _activeMachine = match.ToDefinition();
+                _activeMachine   = match.ToDefinition();
+                // Select() raises MachineChanged, whose handler clears the saved id,
+                // so the id has to be set after it, not before.
+                MachineState.Select(_activeMachine);
+                _selectedSavedId = id;
             }
         }
     }
@@ -110,36 +161,91 @@
     private async Task SaveCurrentMachine()
     {
         if (!Supabase.IsAuthenticated || _isSaving) return;
-
         _isSaving = true;
         _statusBanner = "";
         try
         {
-            var saved = await Supabase.SaveMachineAsync(_activeMachine);
-            if (saved is not null)
+            var check = MachineValidator.Validate(_activeMachine);
+            if (check.Errors.Count > 0)
+            {
+                ShowBanner($"Can't save yet: {check.Errors[0]}", "error");
+                return;
+            }
+
+            // A saved machine is updated in place; only a preset or unsaved machine creates a new row.
+            if (_selectedSavedId > 0)
+            {
+                var (updated, updateErr) = await Supabase.UpdateMachineAsync(_selectedSavedId, _activeMachine);
+                if (updated)
+                {
+                    ShowBanner($"Updated \"{_activeMachine.Title}\".", "ok");
+                    await RefreshSavedMachinesAsync();
+                }
+                else
+                    ShowBanner($"Save failed: {updateErr}", "error");
+                return;
+            }
+
+            var (saved, err) = await Supabase.SaveMachineAsync(_activeMachine);
+            if (err is not null)
+                ShowBanner($"Save failed: {err}", "error");
+            else if (saved is not null)
             {
                 _savedMachines.Insert(0, saved);
-                _statusBanner = $"Saved \"{_activeMachine.Title}\" to Supabase.";
+                _selectedSavedId = saved.Id;
+                if (_activeMachine.Rules.Count >= 4)
+                    await Supabase.RecordMissionAsync("build_own");
+                ShowBanner($"Saved \"{_activeMachine.Title}\" to Supabase.", "ok");
             }
         }
-        catch (Exception ex)
+        finally { _isSaving = false; }
+    }
+
+    private async Task DeleteCurrent()
+    {
+        if (_selectedSavedId == 0 || _isDeleting) return;
+        _isDeleting = true;
+        try
         {
-            _statusBanner = $"Save failed: {ex.Message}";
+            var (ok, err) = await Supabase.DeleteMachineAsync(_selectedSavedId);
+            if (err is not null)
+                ShowBanner($"Delete failed: {err}", "error");
+            else
+            {
+                _savedMachines.RemoveAll(m => m.Id == _selectedSavedId);
+                _selectedSavedId = 0;
+                _activeMachine   = Presets.AbbInverter;
+                MachineState.Select(_activeMachine);
+                ShowBanner("Machine deleted.", "ok");
+            }
         }
-        finally
-        {
-            _isSaving = false;
-        }
+        finally { _isDeleting = false; }
     }
 
     private async Task SignOut()
     {
         await Supabase.SignOutAsync();
-        _statusBanner = "Signed out.";
+        _savedMachines = new();
+        _selectedSavedId = 0;
+        ShowBanner("Signed out.", "ok");
+    }
+
+    private async Task OnHalted(RunStatus status)
+    {
+        if (status == RunStatus.Accepted && Supabase.IsAuthenticated)
+            await Supabase.RecordMissionAsync("first_run");
+    }
+
+    private void ShowBanner(string msg, string cls)
+    {
+        _statusBanner = msg;
+        _bannerClass  = cls;
     }
 
     public void Dispose()
     {
-        Supabase.AuthStateChanged -= OnAuthChanged;
+        Supabase.AuthStateChanged   -= OnAuthChanged;
+        MachineState.MachineChanged -= OnMachineStateChanged;
     }
 }
+

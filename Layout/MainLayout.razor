@@ -1,22 +1,89 @@
 ﻿@inherits LayoutComponentBase
+@inject SupabaseService Supabase
+@implements IDisposable
 
 <div class="app-shell">
-    <aside class="rail">
-        <NavMenu />
+    <header class="topbar">
+        <div class="topbar-left">
+            <button type="button"
+                    class="nav-toggle-btn"
+                    @onclick="ToggleNav"
+                    aria-expanded="@_navOpen"
+                    aria-label="Toggle navigation menu">
+                @(_navOpen ? "✕ Close" : "☰ Menu")
+            </button>
+            <a class="brand-lockup" href="">
+                <span class="brand-badge">TM</span>
+                <span class="brand-title">Turing Studio</span>
+            </a>
+        </div>
+
+        <div class="topbar-right">
+            <span class="sys-clock mono">@_clock</span>
+            @if (Supabase.IsAuthenticated && Supabase.Quest is { } q)
+            {
+                <a class="player" href="progress" title="Open your quest log">
+                    <span class="lv">Lv @q.Level</span>
+                    <span class="xp"><i style="width:@(q.XpIntoLevel * 100 / QuestLog.XpPerLevel)%"></i></span>
+                    <span class="xp-text">@q.XpIntoLevel / @QuestLog.XpPerLevel XP</span>
+                </a>
+            }
+        </div>
+    </header>
+
+    @if (_navOpen)
+    {
+        <div class="rail-backdrop" @onclick="CloseNav" aria-hidden="true"></div>
+    }
+
+    <aside class="rail @(_navOpen ? "open" : "closed")" aria-hidden="@(!_navOpen)">
+        <NavMenu OnNavigate="CloseNav" />
     </aside>
 
     <div class="main-column">
-        <header class="topbar">
-            <span class="brand-title">Turing Arena</span>
-            <div class="player" title="Progress preview">
-                <span class="lv">Lv 3</span>
-                <div class="xp"><i style="width:64%"></i></div>
-                <span class="xp-text">640 / 1000 XP</span>
-            </div>
-        </header>
-
         <main class="content-area">
-            @Body
+            <ErrorBoundary @ref="_errorBoundary">
+                <ChildContent>
+                    @Body
+                </ChildContent>
+                <ErrorContent Context="ex">
+                    <div class="error-box" role="alert">
+                        <strong>Oops!</strong> @ex.Message
+                        <button type="button" class="ghost" style="margin-left:.75rem" @onclick="Recover">Recover</button>
+                    </div>
+                </ErrorContent>
+            </ErrorBoundary>
         </main>
     </div>
 </div>
+
+@code {
+    private ErrorBoundary? _errorBoundary;
+    private System.Threading.Timer? _timer;
+    private string _clock = DateTime.Now.ToString("HH:mm:ss");
+    private bool _navOpen;
+
+    private void ToggleNav() => _navOpen = !_navOpen;
+    private void CloseNav() => _navOpen = false;
+    private void Recover() => _errorBoundary?.Recover();
+
+    protected override void OnInitialized()
+    {
+        Supabase.AuthStateChanged += Refresh;
+        Supabase.ProgressChanged += Refresh;
+        _timer = new System.Threading.Timer(_ =>
+        {
+            _clock = DateTime.Now.ToString("HH:mm:ss");
+            InvokeAsync(StateHasChanged);
+        }, null, 1000, 1000);
+    }
+
+    private void Refresh() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+        Supabase.AuthStateChanged -= Refresh;
+        Supabase.ProgressChanged -= Refresh;
+    }
+}

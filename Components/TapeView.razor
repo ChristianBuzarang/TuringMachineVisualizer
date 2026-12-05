@@ -2,16 +2,34 @@
 @implements IDisposable
 
 <section class="stage" aria-label="Turing machine arena">
+
+    @* ── Problem type + machine summary ── *@
+    <div class="panel machine-summary">
+        <div class="summary-top">
+            <span class="badge live">@ProblemTypeInfo.Label(Definition.ProblemType)</span>
+            <span class="muted mono" style="font-size:.82rem">
+                Start head: @(Definition.StartHead == StartHeadMode.RightmostDelimiter ? "Last #" : Definition.StartHead == StartHeadMode.SecondDelimiter ? "2nd #" : "Index 0")
+                · Halt head: 2nd #
+            </span>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(Definition.Description))
+        {
+            <p class="muted" style="margin:.4rem 0 0;font-size:.9rem">@Definition.Description</p>
+        }
+    </div>
+
+    @* ── HUD ── *@
     <div class="hud panel">
         <div class="stat"><span>State</span><b class="@StatusClass">@_tm.State</b></div>
         <div class="stat"><span>Steps</span><b>@_tm.StepCount</b></div>
-        <div class="stat"><span>Head position</span><b>@_tm.Head</b></div>
+        <div class="stat"><span>Head&nbsp;pos</span><b>@_tm.Head</b></div>
         <div class="stat"><span>Status</span><b class="@StatusClass">@StatusText</b></div>
     </div>
 
+    @* ── Tape ── *@
     <div class="panel">
         <div class="tape" role="list" aria-label="Tape">
-            @foreach (var (i, s) in _tm.VisibleCells(7))
+            @foreach (var (i, s) in _tm.VisibleCells(8))
             {
                 <div role="listitem" class="cell @(i == _tm.Head ? "on" : "")">
                     <span class="sym">@(s == Definition.Blank ? "␣" : s.ToString())</span>
@@ -19,86 +37,250 @@
                 </div>
             }
         </div>
+        <div class="tape-meta mono muted">
+            <span>Tape: <b class="live">@(string.IsNullOrEmpty(_tm.TapeContents()) ? "##" : _tm.TapeContents())</b></span>
+        </div>
     </div>
 
-    <div class="controls panel">
-        <input class="input-field" aria-label="Tape input" @bind="_input" @bind:event="oninput" placeholder="Tape input" />
-        <button type="button" class="ghost" @onclick="Reset">Load input</button>
-        <button type="button" class="ghost" @onclick="Back" disabled="@(!_tm.CanStepBack)">Step back</button>
-        <button type="button" @onclick="StepOnce" disabled="@_tm.IsHalted">Step</button>
-        <button type="button" class="primary" @onclick="TogglePlay" disabled="@_tm.IsHalted">@(_cts is null ? "Run" : "Pause")</button>
-        <input class="speed" type="range" min="80" max="1000" step="40" @bind="_delay" aria-label="Delay between steps" />
+    @* ── Sigma + Dynamic Multi-Input Editor ── *@
+    <div class="panel input-builder">
+        <div class="sigma-row">
+            <label class="sigma-field">
+                <span class="muted">Alphabet Σ</span>
+                <input class="mono"
+                       aria-label="Alphabet Sigma"
+                       @bind="_sigma"
+                       @bind:event="oninput"
+                       @bind:after="ValidateSigma"
+                       placeholder="{a,b}*" />
+            </label>
+            <div class="sigma-preview mono muted">
+                @if (_parsedSigma.Count > 0)
+                {
+                    <span>Σ = { @string.Join(", ", _parsedSigma) }*</span>
+                }
+                else
+                {
+                    <span>Σ = any symbol</span>
+                }
+            </div>
+        </div>
+
+        <div class="multi-inputs">
+            @for (int idx = 0; idx < _inputs.Count; idx++)
+            {
+                int i = idx;
+                <div class="input-chip">
+                    <span class="muted mono input-idx">#@(i + 1)</span>
+                    <input class="input-field mono"
+                           aria-label="@($"Input {i + 1}")"
+                           value="@_inputs[i]"
+                           @oninput="e => UpdateInput(i, e.Value?.ToString() ?? string.Empty)"
+                           placeholder="@($"Input {i + 1} (no # needed)")" />
+                    @if (_inputs.Count > 1)
+                    {
+                        <button type="button" class="danger" @onclick="() => RemoveInput(i)" aria-label="Remove input">✕</button>
+                    }
+                </div>
+            }
+            <button type="button" class="ghost" @onclick="AddInput">+ Add input</button>
+        </div>
+
+        <div class="assembled-row">
+            <span class="muted mono" style="font-size:.82rem">
+                Built-in tape string: <b class="live">@AssembledInput</b>
+            </span>
+            @if (!string.IsNullOrEmpty(_sigmaWarning))
+            {
+                <span class="bad mono" style="font-size:.82rem">⚠ @_sigmaWarning</span>
+            }
+        </div>
+
+        <div class="controls" style="margin-top:.6rem">
+            <button type="button" class="ghost" @onclick="Reset">Load input</button>
+            <button type="button" class="ghost" @onclick="Back" disabled="@(!_tm.CanStepBack)">◀ Back</button>
+            <button type="button" @onclick="StepOnce" disabled="@_tm.IsHalted">Step ▶</button>
+            <button type="button" class="primary" @onclick="TogglePlay" disabled="@_tm.IsHalted">
+                @(_cts is null ? "▶▶ Run" : "⏸ Pause")
+            </button>
+            <label class="speed-label muted">
+                Delay&nbsp;<span>@_delay ms</span>
+                <input class="speed" type="range" min="80" max="1200" step="40"
+                       @bind="_delay" aria-label="Delay between steps" />
+            </label>
+        </div>
     </div>
 
+    @* ── State graph ── *@
+    <StateGraph Definition="Definition"
+                CurrentState="@_tm.State"
+                LastRule="@_tm.LastRule" />
+
+    @* ── Rules table + step log ── *@
     <div class="split">
         <div class="panel">
             <h3>Transition rules</h3>
             <table class="rules">
-                <thead><tr><th>State</th><th>Read</th><th>Write</th><th>Move</th><th>Next</th></tr></thead>
+                <thead>
+                    <tr><th>State</th><th>Read</th><th>Write</th><th>Move</th><th>Next</th></tr>
+                </thead>
                 <tbody>
                     @foreach (var r in Definition.Rules)
                     {
-                        <tr class="@(r == _tm.LastRule ? "fired" : "")">
-                            <td>@r.State</td><td>@r.Read</td><td>@r.Write</td><td>@Arrow(r.Move)</td><td>@r.NextState</td>
+                        bool fired  = r == _tm.LastRule;
+                        bool queued = r == _tm.NextRule && !fired;
+                        <tr class="@(fired ? "fired" : queued ? "queued" : "")">
+                            <td>@r.State</td>
+                            <td class="mono">@r.Read</td>
+                            <td class="mono">@r.Write</td>
+                            <td>@Arrow(r.Move)</td>
+                            <td>@r.NextState</td>
                         </tr>
                     }
                 </tbody>
             </table>
         </div>
+
         <div class="panel">
-            <h3>Step log</h3>
+            <h3>Step log <span class="muted" style="font-size:.8rem">(@_log.Count)</span></h3>
             @if (_log.Count == 0)
             {
                 <div class="empty">No steps yet. Press Step or Run.</div>
             }
             else
             {
-                <ol class="log">
-                    @foreach (var line in _log) { <li>@line</li> }
+                <ol class="log" id="step-log">
+                    @foreach (var line in _log)
+                    {
+                        <li>@line</li>
+                    }
                 </ol>
             }
         </div>
     </div>
+
 </section>
 
 @code {
     [Parameter] public MachineDefinition Definition { get; set; } = default!;
+    [Parameter] public EventCallback<RunStatus> OnHalted { get; set; }
 
     private MachineDefinition? _def;
     private TapeEngine _tm = default!;
     private readonly List<string> _log = new();
-    private string _input = "";
+    private readonly List<string> _inputs = new() { "" };
+    private string _sigma = "";
+    private HashSet<char> _parsedSigma = new();
+    private string _sigmaWarning = "";
     private int _delay = 400;
     private CancellationTokenSource? _cts;
+    private bool _notified;
+
+    private string AssembledInput =>
+        TapeEngine.FormatTapeInput(_inputs, Definition?.Delimiter ?? '#');
 
     protected override void OnParametersSet()
     {
         if (ReferenceEquals(_def, Definition)) return;
         _def = Definition;
-        _input = Definition.SampleInput;
+
+        _sigma = string.IsNullOrWhiteSpace(Definition.Alphabet) ? "" : $"{{{Definition.Alphabet}}}*";
+        _inputs.Clear();
+        _inputs.AddRange(Definition.GetInitialInputs());
+        if (_inputs.Count == 0) _inputs.Add("");
+
+        ValidateSigma();
         Reset();
+    }
+
+    private void UpdateInput(int index, string value)
+    {
+        // Strip accidental '#' since '#' is built-in
+        _inputs[index] = value.Replace(Definition.Delimiter.ToString(), "");
+        ValidateSigma();
+    }
+
+    private void AddInput()
+    {
+        _inputs.Add("");
+    }
+
+    private void RemoveInput(int index)
+    {
+        if (_inputs.Count <= 1) return;
+        _inputs.RemoveAt(index);
+        ValidateSigma();
+    }
+
+    private void ValidateSigma()
+    {
+        _parsedSigma = TapeEngine.ParseAlphabet(_sigma);
+        _sigmaWarning = "";
+        if (_parsedSigma.Count == 0) return;
+
+        var invalid = _inputs
+            .SelectMany(s => s)
+            .Where(c => !_parsedSigma.Contains(c))
+            .Distinct()
+            .ToList();
+
+        if (invalid.Count > 0)
+            _sigmaWarning = $"Symbol(s) not in Σ: {string.Join(", ", invalid)}";
     }
 
     private void Reset()
     {
         Stop();
-        _tm = new TapeEngine(Definition, _input);
+        ValidateSigma();
         _log.Clear();
+        _notified = false;
+        try
+        {
+            _tm = new TapeEngine(Definition, AssembledInput);
+        }
+        catch (ArgumentException ex)
+        {
+            _tm = new TapeEngine(
+                new MachineDefinition
+                {
+                    Title        = Definition.Title,
+                    ProblemType  = Definition.ProblemType,
+                    AcceptState  = Definition.AcceptState,
+                    RejectState  = Definition.RejectState,
+                    InitialState = Definition.InitialState,
+                    Blank        = Definition.Blank,
+                    Delimiter    = Definition.Delimiter,
+                    StartHead    = Definition.StartHead,
+                },
+                AssembledInput);
+            _log.Add($"⚠ {ex.Message}");
+        }
     }
 
     private bool Forward()
     {
         if (!_tm.StepForward()) return false;
         var r = _tm.LastRule!;
-        _log.Add($"{_log.Count + 1}. in {r.State} read {r.Read}, write {r.Write}, move {Arrow(r.Move)}, go to {r.NextState}");
+        _log.Add(
+            $"{_log.Count + 1}. [{r.State}] read '{r.Read}' → write '{r.Write}' move {Arrow(r.Move)} → [{r.NextState}]"
+        );
         return true;
     }
 
-    private void StepOnce() { Stop(); Forward(); }
+    private async Task StepOnce() { Stop(); Forward(); await NotifyIfHalted(); }
+
+    // Tells the page once when a run ends so it can award progress. Stepping back re-arms it.
+    private async Task NotifyIfHalted()
+    {
+        if (!_tm.IsHalted || _notified) return;
+        _notified = true;
+        await OnHalted.InvokeAsync(_tm.Status);
+    }
 
     private void Back()
     {
         Stop();
+        _notified = false;
         if (_tm.StepBack() && _log.Count > 0) _log.RemoveAt(_log.Count - 1);
     }
 
@@ -114,6 +296,7 @@
                 StateHasChanged();
                 await Task.Delay(_delay, token);
             }
+            await NotifyIfHalted();
         }
         catch (TaskCanceledException) { }
         finally { _cts = null; }
@@ -121,24 +304,30 @@
 
     private void Stop() { _cts?.Cancel(); _cts = null; }
 
-    private static string Arrow(Move m) => m switch { Move.Left => "L", Move.Right => "R", _ => "S" };
+    private static string Arrow(Move m) => m switch
+    {
+        Move.Left  => "←",
+        Move.Right => "→",
+        _          => "S",
+    };
 
     private string StatusText => _tm.Status switch
     {
-        RunStatus.Accepted => "Accepted",
-        RunStatus.Rejected => "Rejected",
-        RunStatus.StepLimitReached => "Step limit",
-        RunStatus.Running => "Running",
-        _ => "Ready"
+        RunStatus.Accepted         => Definition.ProblemType == ProblemType.Decision ? "✓ Accepted (#Y#)" : "✓ Accepted",
+        RunStatus.Rejected         => Definition.ProblemType == ProblemType.Decision ? "✗ Rejected (#N#)" : "✗ Rejected",
+        RunStatus.StepLimitReached => "⚠ Step limit",
+        RunStatus.Running          => "Running",
+        _                          => "Ready",
     };
 
     private string StatusClass => _tm.Status switch
     {
-        RunStatus.Accepted => "ok",
-        RunStatus.Rejected => "bad",
+        RunStatus.Accepted         => "ok",
+        RunStatus.Rejected         => "bad",
         RunStatus.StepLimitReached => "warn",
-        _ => "live"
+        _                          => "live",
     };
 
     public void Dispose() => Stop();
 }
+

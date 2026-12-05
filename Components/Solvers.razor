@@ -1,4 +1,6 @@
 @page "/solvers"
+@inject SupabaseService Supabase
+@implements IDisposable
 
 <PageTitle>Problem solvers</PageTitle>
 
@@ -19,23 +21,34 @@
         <div class="panel">
             <h3>@Current.Title</h3>
             <p class="muted">@Current.Help</p>
-            @if (_tab == "cfg")
+
+            @if (_tab == "regex")
             {
-                <textarea rows="5" class="mono" @bind="_input" placeholder="S -> aSb | ε" aria-label="Grammar"></textarea>
+                <div class="field"><label for="in">Regular expression</label><input id="in" class="mono" @bind="_input" placeholder="(a|b)*abb" /></div>
+                <div class="field"><label for="tests">Test strings (comma separated, ε for empty)</label><input id="tests" class="mono" @bind="_tests" placeholder="abb, aabb, ab" /></div>
             }
             else
             {
-                <input class="mono" @bind="_input" placeholder="@Current.Placeholder" aria-label="Problem input" />
+                <div class="field">
+                    <label for="in">@(_tab == "cfg" ? "Grammar" : "NFA")</label>
+                    <textarea id="in" class="mono" @bind="_input" placeholder="@Current.Placeholder"></textarea>
+                </div>
             }
-            <div class="controls" style="margin-top:.8rem">
-                <button type="button" class="primary" @onclick="Run">@Current.Action</button>
+
+            <div class="controls">
+                <button type="button" class="primary" @onclick="RunAsync" disabled="@_busy">@(_busy ? "Working..." : Current.Action)</button>
                 <button type="button" class="ghost" @onclick="Clear">Clear</button>
             </div>
+            <p class="note">@Current.Syntax</p>
         </div>
 
         <div class="panel">
             <h3>Result</h3>
-            @if (string.IsNullOrEmpty(_result))
+            @if (!string.IsNullOrEmpty(_error))
+            {
+                <div class="error-box" role="alert">@_error</div>
+            }
+            else if (string.IsNullOrEmpty(_result))
             {
                 <div class="empty">Nothing to show yet. Enter a problem and press @Current.Action.</div>
             }
@@ -43,31 +56,127 @@
             {
                 <div class="out">@_result</div>
             }
+            @if (!string.IsNullOrEmpty(_saveNote)) { <p class="note">@_saveNote</p> }
         </div>
+    </div>
+
+    <div class="panel">
+        <h3>Recent runs</h3>
+        @if (!Supabase.IsAuthenticated)
+        {
+            <div class="empty"><a href="auth">Sign in</a> to keep a history of your runs.</div>
+        }
+        else if (RunsForTab.Count == 0)
+        {
+            <div class="empty">No runs saved for this module yet.</div>
+        }
+        else
+        {
+            <ul class="list">
+                @foreach (var r in RunsForTab)
+                {
+                    <li>
+                        <span class="name">@r.InputPayload.ReplaceLineEndings(" ")</span>
+                        <button type="button" class="ghost" @onclick="() => Reload(r)">Load</button>
+                    </li>
+                }
+            </ul>
+        }
     </div>
 </div>
 
 @code {
-    private record Tab(string Key, string Title, string Help, string Placeholder, string Action);
+    private record Tab(string Key, string Kind, string Mission, string Title, string Help, string Placeholder, string Action, string Syntax);
 
     private readonly Tab[] _tabs =
     {
-        new("regex", "Regex to automaton", "Turn a regular expression into an NFA, then a DFA.", "(a|b)*abb", "Build automaton"),
-        new("cfg", "Grammar tools", "Check productions, find nullable and reachable symbols, and derive strings.", "", "Analyze grammar"),
-        new("convert", "Conversions", "Convert between representations, such as NFA to DFA.", "Paste an NFA transition table", "Convert")
+        new("regex", "regex", "regex_nfa", "Regex to automaton", "Turn a regular expression into an NFA, then a DFA, and test strings against it.",
+            "", "Build automaton", "Use | for or, * + ? for repeats, ( ) for groups, ε for empty, and \\ to escape a symbol."),
+        new("cfg", "cfg", "grammar_check", "Grammar tools", "Find nullable, generating and useful symbols in a context-free grammar.",
+            "S -> aSb | ε\nA -> aA", "Analyze grammar", "Uppercase letters are nonterminals. The first rule's left side is the start symbol."),
+        new("convert", "conversion", "", "NFA to DFA", "Convert an NFA written as a transition list into a DFA.",
+            "start: q0\naccept: q2\nq0 a q0\nq0 b q0\nq0 a q1\nq1 b q2", "Convert", "One transition per line: from symbol to. Use ε for an empty move.")
     };
 
-    private string _tab = "regex";
-    private string _input = "";
-    private string _result = "";
+    private string _tab = "regex", _input = "", _tests = "", _result = "", _error = "", _saveNote = "";
+    private bool _busy;
+    private List<SolverRunRecord> _runs = new();
 
     private Tab Current => _tabs.First(t => t.Key == _tab);
+    private List<SolverRunRecord> RunsForTab => _runs.Where(r => r.SolverType == Current.Kind).Take(8).ToList();
 
-    private void Select(string key) { _tab = key; _input = ""; _result = ""; }
-    private void Clear() { _input = ""; _result = ""; }
+    protected override async Task OnInitializedAsync()
+    {
+        Supabase.AuthStateChanged += OnAuthChanged;
+        await LoadRunsAsync();
+    }
 
-    // Hook point: call your solver services here, then optionally save to solver_runs.
-    private void Run() => _result = string.IsNullOrWhiteSpace(_input)
-        ? "Enter a problem first."
-        : "Solver engine not connected yet.";
+    private async void OnAuthChanged()
+    {
+        await LoadRunsAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadRunsAsync()
+    {
+        var (runs, _) = await Supabase.GetRecentRunsAsync();
+        _runs = runs;
+    }
+
+    private void Select(string key) { _tab = key; Clear(); }
+
+    private void Clear() { _input = ""; _tests = ""; _result = ""; _error = ""; _saveNote = ""; }
+
+    private void Reload(SolverRunRecord r) { _input = r.InputPayload; _result = r.OutputPayload; _error = ""; _saveNote = ""; }
+
+    private async Task RunAsync()
+    {
+        _result = ""; _error = ""; _saveNote = "";
+        if (string.IsNullOrWhiteSpace(_input)) { _error = "Enter a problem first."; return; }
+
+        try { _result = Solve(); }
+        catch (FormatException ex) { _error = ex.Message; return; }
+
+        if (!Supabase.IsAuthenticated) { _saveNote = "Sign in to keep a history of your runs."; return; }
+
+        _busy = true;
+        try
+        {
+            var (ok, err) = await Supabase.SaveSolverRunAsync(Current.Kind, _input, _result);
+            if (!ok) { _saveNote = $"Solved, but couldn't save this run: {err}"; return; }
+
+            if (Current.Mission != "") await Supabase.RecordMissionAsync(Current.Mission);
+            await LoadRunsAsync();
+            _saveNote = "Saved to your history.";
+        }
+        finally { _busy = false; }
+    }
+
+    private string Solve()
+    {
+        switch (_tab)
+        {
+            case "regex":
+            {
+                var nfa = RegexParser.ToNfa(_input.Trim());
+                var dfa = nfa.ToDfa();
+                var text = AutomataText.Describe(nfa) + "\n" + AutomataText.Describe(dfa);
+
+                var tests = _tests.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                                  .Select(t => t == "ε" ? "" : t).ToList();
+                if (tests.Count > 0)
+                    text += "\nTests\n" + string.Join("\n", tests.Select(t => $"  \"{t}\" → {(dfa.Accepts(t) ? "accepted" : "rejected")}"));
+                return text;
+            }
+            case "cfg":
+                return Cfg.Parse(_input).Report();
+            default:
+            {
+                var (nfa, names) = AutomataText.ParseNfa(_input);
+                return AutomataText.Describe(nfa, names) + "\n" + AutomataText.Describe(nfa.ToDfa(names));
+            }
+        }
+    }
+
+    public void Dispose() => Supabase.AuthStateChanged -= OnAuthChanged;
 }

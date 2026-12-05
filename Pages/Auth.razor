@@ -1,66 +1,264 @@
 @page "/auth"
+@using TuringMachineVisualizer.Core
+@using TuringMachineVisualizer.Models
 @using TuringMachineVisualizer.Services
 @inject SupabaseService Supabase
+@inject MachineStateService MachineState
 @inject NavigationManager Nav
+@implements IDisposable
 
-<PageTitle>Account</PageTitle>
+<PageTitle>Account — Turing Studio</PageTitle>
 
-<div class="auth">
-    <div class="panel">
-        <h2>Save your progress</h2>
-        <p class="muted">An account keeps your custom machines, solver runs and quest progress in Supabase, so you can pick up on any device.</p>
-        <p class="mono ok">Your data is private to your account.</p>
-    </div>
+@if (Supabase.IsAuthenticated)
+{
+    @* ── Signed-in view ── *@
+    <div class="stage">
+        <div class="auth" style="margin:0;max-width:none">
+            <div class="panel">
+                <h2>@DisplayName</h2>
+                <p class="mono muted">@Supabase.CurrentUser?.Email</p>
+                <p class="mono ok">Signed in. Your machines and progress are saved to this account.</p>
 
-    <div class="panel">
-        <h2>@(_isSignUp ? "Create account" : "Sign in")</h2>
-
-        @if (!string.IsNullOrWhiteSpace(_error))
-        {
-            <div class="error-box" role="alert">@_error</div>
-        }
-
-        @if (_isSignUp)
-        {
-            <div class="field">
-                <label for="dn">Display name</label>
-                <input id="dn" @bind="_displayName" placeholder="Your name" />
+                <div class="actions" style="margin-top:1rem">
+                    <a href=""><button type="button" class="primary" style="width:100%">Open the visualizer</button></a>
+                    <a href="rules"><button type="button" class="ghost" style="width:100%">My machines &amp; rule editor</button></a>
+                    <button type="button" class="danger" @onclick="SignOutAsync" disabled="@_busy">Sign out</button>
+                </div>
             </div>
-        }
 
-        <div class="field">
-            <label for="em">Email</label>
-            <input id="em" type="email" @bind="_email" placeholder="you@example.com" />
+            <div class="panel">
+                <h2>Your progress</h2>
+                @if (Supabase.Quest is { } q)
+                {
+                    <div class="level" style="margin-bottom:1rem">
+                        <span class="lv">@q.Level</span>
+                        <div>
+                            <h3>Level @q.Level</h3>
+                            <span class="muted mono">@q.XpIntoLevel / @QuestLog.XpPerLevel XP</span>
+                        </div>
+                        <span class="badge warn">@(q.Streak)-day streak</span>
+                    </div>
+                    <div class="bar"><i style="width:@(q.XpIntoLevel * 100 / QuestLog.XpPerLevel)%"></i></div>
+                    <p class="note">@q.Missions.Count(m => m.Done) of @q.Missions.Count missions cleared.</p>
+                    <a href="progress"><button type="button" class="ghost">Open quest log</button></a>
+                }
+                else if (Supabase.QuestError is { } err)
+                {
+                    <div class="error-box" role="alert">@err</div>
+                    <button type="button" class="ghost" @onclick="() => Supabase.RefreshQuestAsync()">Try again</button>
+                }
+                else
+                {
+                    <div class="empty">Loading your progress...</div>
+                }
+            </div>
         </div>
 
-        <div class="field">
-            <label for="pw">Password</label>
-            <input id="pw" type="password" @bind="_password" placeholder="••••••••" />
-        </div>
+        @* ── Saved machines list ── *@
+        <div class="panel">
+            <div class="summary-top" style="margin-bottom:.75rem">
+                <h3>Saved machines (@_savedMachines.Count)</h3>
+                <button type="button" class="ghost" @onclick="LoadSavedMachinesAsync" disabled="@_loadingMachines">
+                    @(_loadingMachines ? "Refreshing…" : "↻ Refresh")
+                </button>
+            </div>
 
-        <div class="actions">
-            <button type="button" class="primary" @onclick="SubmitAsync" disabled="@_busy">
-                @(_busy ? "Working..." : (_isSignUp ? "Create account" : "Sign in"))
-            </button>
-            <button type="button" class="ghost" @onclick="ToggleMode" disabled="@_busy">
-                @(_isSignUp ? "Have an account? Sign in" : "New here? Create an account")
-            </button>
+            @if (!string.IsNullOrWhiteSpace(_savedError))
+            {
+                <div class="error-box" role="alert">@_savedError</div>
+            }
+
+            @if (_loadingMachines && _savedMachines.Count == 0)
+            {
+                <div class="empty">Loading your saved machines…</div>
+            }
+            else if (_savedMachines.Count == 0)
+            {
+                <div class="empty">No saved machines yet. Build or save one in the Visualizer or Rule Editor.</div>
+            }
+            else
+            {
+                <div class="grid">
+                    @foreach (var m in _savedMachines)
+                    {
+                        var def = m.ToDefinition();
+                        <div class="panel card" style="display:grid;gap:.55rem">
+                            <div class="summary-top">
+                                <span class="badge live">@ProblemTypeInfo.ShortLabel(def.ProblemType)</span>
+                                <span class="mono muted" style="font-size:.74rem">@def.Rules.Count rules</span>
+                            </div>
+                            <h3 style="margin:0;font-size:.95rem;color:var(--ink)">@m.Title</h3>
+                            @if (!string.IsNullOrWhiteSpace(m.Description))
+                            {
+                                <p class="muted" style="margin:0;font-size:.8rem">@m.Description</p>
+                            }
+                            <div class="mono muted" style="font-size:.76rem">
+                                Input: <span class="live">@(string.IsNullOrEmpty(m.SampleInput) ? "##" : m.SampleInput)</span>
+                            </div>
+                            <div class="controls" style="margin-top:.25rem">
+                                <button type="button" class="primary" @onclick="() => OpenInVisualizer(def)">▶ Visualize</button>
+                                <button type="button" class="ghost" @onclick="() => OpenInEditor(def)">✎ Edit</button>
+                                <button type="button" class="ghost danger" @onclick="() => DeleteMachineAsync(m.Id)">🗑</button>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
         </div>
     </div>
-</div>
+}
+else
+{
+    @* ── Signed-out view ── *@
+    <div class="auth">
+        <div class="panel">
+            <h2>Save your progress</h2>
+            <p class="muted">An account keeps your custom machines, solver runs and quest progress in Supabase, so you can pick up on any device.</p>
+            <p class="mono ok">Your data is private to your account.</p>
+        </div>
+
+        <div class="panel">
+            <h2>@(_isSignUp ? "Create account" : "Sign in")</h2>
+
+            @if (!string.IsNullOrWhiteSpace(_error))
+            {
+                <div class="error-box" role="alert">@_error</div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(_notice))
+            {
+                <div class="banner" role="status">@_notice</div>
+            }
+
+            @if (_isSignUp)
+            {
+                <div class="field">
+                    <label for="dn">Display name</label>
+                    <input id="dn" @bind="_displayName" placeholder="Your name" />
+                </div>
+            }
+
+            <div class="field">
+                <label for="em">Email</label>
+                <input id="em" type="email" @bind="_email" placeholder="you@example.com" />
+            </div>
+
+            <div class="field">
+                <label for="pw">Password</label>
+                <input id="pw" type="password" @bind="_password" placeholder="••••••••" />
+            </div>
+
+            <div class="actions">
+                <button type="button" class="primary" @onclick="SubmitAsync" disabled="@_busy">
+                    @(_busy ? "Working..." : (_isSignUp ? "Create account" : "Sign in"))
+                </button>
+                <button type="button" class="ghost" @onclick="ToggleMode" disabled="@_busy">
+                    @(_isSignUp ? "Have an account? Sign in" : "New here? Create an account")
+                </button>
+            </div>
+        </div>
+    </div>
+}
 
 @code {
     private bool _isSignUp;
     private bool _busy;
+    private bool _loadingMachines;
     private string _displayName = "";
     private string _email = "";
     private string _password = "";
     private string _error = "";
+    private string _notice = "";
+    private string _savedError = "";
+    private List<SavedMachineRecord> _savedMachines = new();
+
+    private string DisplayName
+    {
+        get
+        {
+            var name = Supabase.CurrentUser?.UserMetadata?.GetValueOrDefault("display_name")?.ToString();
+            return string.IsNullOrWhiteSpace(name) ? "Your account" : name;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Supabase.AuthStateChanged += OnAuthChanged;
+        Supabase.ProgressChanged += OnProgressChanged;
+        if (Supabase.IsAuthenticated)
+        {
+            if (Supabase.Quest is null)
+                await Supabase.RefreshQuestAsync();
+            await LoadSavedMachinesAsync();
+        }
+    }
+
+    private async void OnAuthChanged()
+    {
+        if (Supabase.IsAuthenticated)
+            await LoadSavedMachinesAsync();
+        else
+            _savedMachines = new();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void OnProgressChanged() => InvokeAsync(StateHasChanged);
+
+    private async Task LoadSavedMachinesAsync()
+    {
+        if (!Supabase.IsAuthenticated) return;
+        _loadingMachines = true;
+        _savedError = "";
+        try
+        {
+            var (machines, err) = await Supabase.GetMyMachinesAsync();
+            if (err is not null)
+                _savedError = err;
+            else
+                _savedMachines = machines;
+        }
+        finally { _loadingMachines = false; }
+    }
+
+    private void OpenInVisualizer(MachineDefinition def)
+    {
+        MachineState.Select(def);
+        Nav.NavigateTo("/");
+    }
+
+    private void OpenInEditor(MachineDefinition def)
+    {
+        MachineState.Select(def);
+        Nav.NavigateTo("/rules");
+    }
+
+    private async Task DeleteMachineAsync(long id)
+    {
+        var (ok, err) = await Supabase.DeleteMachineAsync(id);
+        if (ok)
+            _savedMachines.RemoveAll(m => m.Id == id);
+        else if (err is not null)
+            _savedError = err;
+    }
 
     private void ToggleMode()
     {
         _isSignUp = !_isSignUp;
         _error = "";
+        _notice = "";
+    }
+
+    private async Task SignOutAsync()
+    {
+        _busy = true;
+        try
+        {
+            await Supabase.SignOutAsync();
+            _password = "";
+            _notice = "";
+            _savedMachines = new();
+        }
+        finally { _busy = false; }
     }
 
     private async Task SubmitAsync()
@@ -85,11 +283,23 @@
                 return;
             }
 
+            if (result.Notice is not null)
+            {
+                _notice = result.Notice;
+                return;
+            }
+
             Nav.NavigateTo("/");
         }
         finally
         {
             _busy = false;
         }
+    }
+
+    public void Dispose()
+    {
+        Supabase.AuthStateChanged -= OnAuthChanged;
+        Supabase.ProgressChanged -= OnProgressChanged;
     }
 }

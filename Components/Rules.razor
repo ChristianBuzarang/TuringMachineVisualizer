@@ -1,69 +1,345 @@
 @page "/rules"
+@using TuringMachineVisualizer.Core
+@using TuringMachineVisualizer.Models
+@using TuringMachineVisualizer.Services
+@inject MachineStateService MachineState
+@inject SupabaseService Supabase
+@inject NavigationManager Nav
 
-<PageTitle>Rule editor</PageTitle>
+<PageTitle>Rule editor — Turing Studio</PageTitle>
 
 <div class="stage">
     <div class="page-head">
-        <h1>Rule editor &amp; presets</h1>
-        <p class="muted">Build a machine rule by rule, or start from a preset.</p>
+        <h1>Rule editor</h1>
+        <p class="muted">Build a Turing machine rule by rule, or start from a preset. Inputs can be anything.</p>
     </div>
 
-    <div class="grid">
-        <div class="panel card">
-            <span class="badge ok">Ready</span>
-            <h3>a/b Inverter</h3>
-            <p class="muted">Swaps every a and b between # delimiters.</p>
-            <button type="button" @onclick="LoadInverter">Load rules</button>
-        </div>
-        <div class="panel card">
-            <span class="badge warn">Planned</span>
-            <h3>Binary increment</h3>
-            <p class="muted">Adds 1 to a binary number on the tape.</p>
-        </div>
-        <div class="panel card">
-            <span class="badge warn">Planned</span>
-            <h3>Palindrome checker</h3>
-            <p class="muted">Accepts strings that read the same both ways.</p>
+    @* ── Preset quick-load ── *@
+    <div class="panel">
+        <h3>Load a preset</h3>
+        <div class="preset-cards">
+            @foreach (var p in Presets.All)
+            {
+                <button type="button"
+                        class="preset-chip @(_selectedPresetTitle == p.Title ? "primary" : "ghost")"
+                        @onclick="() => LoadPreset(p)">
+                    @p.Title
+                </button>
+            }
         </div>
     </div>
 
+    @* ── Machine metadata ── *@
+    <div class="panel">
+        <h3>Machine definition</h3>
+        <div class="meta-grid">
+            <label>Title
+                <input @bind="_title" placeholder="My machine" />
+            </label>
+            <label>Problem type
+                <select @bind="_problemType">
+                    @foreach (var pt in Enum.GetValues<ProblemType>())
+                    {
+                        <option value="@pt">@ProblemTypeInfo.Label(pt)</option>
+                    }
+                </select>
+            </label>
+            <label>Alphabet (Σ)
+                <input @bind="_alphabet" class="mono" placeholder="a,b" />
+            </label>
+            <label>Description
+                <input @bind="_description" placeholder="What does it do?" />
+            </label>
+            <label>Initial state
+                <input @bind="_initialState" class="mono" placeholder="q0" />
+            </label>
+            <label>Accept state
+                <input @bind="_acceptState" class="mono" placeholder="qAccept" />
+            </label>
+            <label>Reject state
+                <input @bind="_rejectState" class="mono" placeholder="qReject" />
+            </label>
+            <label>Blank symbol
+                <input @bind="_blank" maxlength="1" class="mono" placeholder="_" />
+            </label>
+            <label>Delimiter symbol
+                <input @bind="_delimiter" maxlength="1" class="mono" placeholder="#" />
+            </label>
+            <label>Head start
+                <select @bind="_startHead">
+                    <option value="@StartHeadMode.RightmostDelimiter">Last # in input (default)</option>
+                    <option value="@StartHeadMode.SecondDelimiter">2nd # from left</option>
+                    <option value="@StartHeadMode.Leftmost">Leftmost cell (index 0)</option>
+                </select>
+            </label>
+            <label>Sample input(s) (comma-separated, no #)
+                <input @bind="_sampleInput" class="mono" placeholder="abb or 1010,1001" />
+            </label>
+        </div>
+    </div>
+
+    @* ── Transition rules ── *@
     <div class="panel">
         <h3>Transition rules</h3>
-        <div class="rule-row muted"><span>State</span><span>Read</span><span>Write</span><span>Move (L/R/S)</span><span>Next state</span><span></span></div>
-        @foreach (var r in _rows)
+
+        @if (_duplicates.Count > 0)
         {
-            <div class="rule-row mono">
-                <input @bind="r.State" aria-label="State" />
-                <input @bind="r.Read" maxlength="1" aria-label="Read symbol" />
-                <input @bind="r.Write" maxlength="1" aria-label="Write symbol" />
-                <input @bind="r.Move" maxlength="1" aria-label="Move" />
-                <input @bind="r.Next" aria-label="Next state" />
-                <button type="button" class="ghost" @onclick="() => _rows.Remove(r)" aria-label="Remove rule">✕</button>
+            <div class="error-box" role="alert">
+                Duplicate transitions detected (nondeterministic):
+                @foreach (var d in _duplicates)
+                {
+                    <span class="mono"> (@d.State, '@d.Read')</span>
+                }
             </div>
         }
+
+        <div class="rule-row muted rule-header">
+            <span>State</span>
+            <span>Read</span>
+            <span>Write</span>
+            <span>Move</span>
+            <span>Next state</span>
+            <span></span>
+        </div>
+
+        @foreach (var r in _rows)
+        {
+            bool dup = _duplicates.Any(d => d.State == r.State && d.Read == r.Read);
+            <div class="rule-row mono @(dup ? "dup-row" : "")">
+                <input @bind="r.State" aria-label="State" @oninput="Validate" />
+                <input @bind="r.Read"  maxlength="1" aria-label="Read symbol" @oninput="Validate" />
+                <input @bind="r.Write" maxlength="1" aria-label="Write symbol" />
+                <select @bind="r.Move" aria-label="Move direction">
+                    <option value="R">R (Right)</option>
+                    <option value="L">L (Left)</option>
+                    <option value="S">S (Stay)</option>
+                </select>
+                <input @bind="r.Next" aria-label="Next state" @oninput="Validate" />
+                <button type="button" class="danger" @onclick="() => RemoveRow(r)" aria-label="Remove rule">✕</button>
+            </div>
+        }
+
         @if (_rows.Count == 0)
         {
-            <div class="empty">No rules yet. Add one, or load a preset.</div>
+            <div class="empty">No rules yet. Add a row or load a preset.</div>
         }
-        <div class="controls">
-            <button type="button" class="ghost" @onclick="AddRow">Add rule</button>
-            <button type="button" class="primary" disabled="@(_rows.Count == 0)">Save machine</button>
+
+        <div class="controls" style="margin-top:.8rem;gap:.5rem">
+            <button type="button" class="ghost" @onclick="AddRow">+ Add rule</button>
+            <button type="button" @onclick="SendToVisualizer"
+                    disabled="@(_rows.Count == 0 || _duplicates.Count > 0)">
+                ▶ Open in Visualizer
+            </button>
+            @if (Supabase.IsAuthenticated)
+            {
+                <button type="button" class="primary" @onclick="SaveAsync"
+                        disabled="@(_rows.Count == 0 || _duplicates.Count > 0 || _isSaving)">
+                    @(_isSaving ? "Saving…" : "💾 Save to Supabase")
+                </button>
+            }
+            else
+            {
+                <button type="button" class="ghost" @onclick='() => Nav.NavigateTo("/auth")'>Sign in to save</button>
+            }
         </div>
+
+        @if (!string.IsNullOrWhiteSpace(_banner))
+        {
+            <div class="banner @_bannerClass" style="margin-top:.6rem" role="status">@_banner</div>
+        }
     </div>
+
+    @* ── Live graph preview ── *@
+    @if (_rows.Count > 0 && _duplicates.Count == 0)
+    {
+        <StateGraph Definition="@BuildPreview()" CurrentState="@_initialState" LastRule="null" />
+    }
 </div>
 
 @code {
-    private class Row { public string State = "q0"; public string Read = "_"; public string Write = "_"; public string Move = "R"; public string Next = "q0"; }
-    private readonly List<Row> _rows = new();
-
-    private void AddRow() => _rows.Add(new Row());
-
-    private void LoadInverter()
+    // ── Row model ─────────────────────────────────────────────────────────────
+    private class Row
     {
+        public string State  = "q0";
+        public string Read   = "";
+        public string Write  = "";
+        public string Move   = "R";
+        public string Next   = "q0";
+    }
+
+    // ── State ─────────────────────────────────────────────────────────────────
+    private string        _title        = "Untitled";
+    private string        _description  = "";
+    private ProblemType   _problemType  = ProblemType.FunctionEvaluation;
+    private string        _alphabet     = "a,b";
+    private string        _initialState = "q0";
+    private string        _acceptState  = "qAccept";
+    private string        _rejectState  = "qReject";
+    private string        _blank        = "_";
+    private string        _delimiter    = "#";
+    private StartHeadMode _startHead    = StartHeadMode.RightmostDelimiter;
+    private string        _sampleInput  = "";
+    private bool          _isSaving;
+    private string        _banner       = "";
+    private string        _bannerClass  = "";
+    private string?       _selectedPresetTitle;
+
+    private readonly List<Row>                    _rows       = new();
+    private readonly List<(string State, string Read)> _duplicates = new();
+
+    // ── Lifecycle ─────────────────────────────────────────────────────────────
+
+    protected override void OnInitialized()
+    {
+        // Mirror the currently active machine into the editor
+        LoadDefinition(MachineState.ActiveDefinition);
+        if (Presets.All.Any(p => p.Title == MachineState.ActiveDefinition.Title))
+            _selectedPresetTitle = MachineState.ActiveDefinition.Title;
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private void LoadPreset(MachineDefinition p)
+    {
+        _selectedPresetTitle = p.Title;
+        LoadDefinition(p);
+        _savedId = null;
+        _banner = "";
+    }
+
+    private void LoadDefinition(MachineDefinition def)
+    {
+        _title        = def.Title;
+        _description  = def.Description;
+        _problemType  = def.ProblemType;
+        _alphabet     = def.Alphabet;
+        _initialState = def.InitialState;
+        _acceptState  = def.AcceptState;
+        _rejectState  = def.RejectState;
+        _blank        = def.Blank.ToString();
+        _delimiter    = def.Delimiter.ToString();
+        _startHead    = def.StartHead;
+        _sampleInput  = string.Join(",", def.GetInitialInputs());
+
         _rows.Clear();
-        _rows.Add(new Row { State = "q0", Read = "#", Write = "#", Move = "R", Next = "q1" });
-        _rows.Add(new Row { State = "q1", Read = "a", Write = "b", Move = "R", Next = "q1" });
-        _rows.Add(new Row { State = "q1", Read = "b", Write = "a", Move = "R", Next = "q1" });
-        _rows.Add(new Row { State = "q1", Read = "#", Write = "#", Move = "S", Next = "qAccept" });
+        foreach (var r in def.Rules)
+        {
+            string dir = r.Move switch { Move.Left => "L", Move.Right => "R", _ => "S" };
+            _rows.Add(new Row
+            {
+                State = r.State,
+                Read  = r.Read.ToString(),
+                Write = r.Write.ToString(),
+                Move  = dir,
+                Next  = r.NextState,
+            });
+        }
+        Validate();
+    }
+
+    private MachineDefinition BuildDefinition()
+    {
+        var delim = string.IsNullOrEmpty(_delimiter) ? '#' : _delimiter[0];
+        var inputs = string.IsNullOrWhiteSpace(_sampleInput)
+            ? new List<string> { "" }
+            : _sampleInput.Split(',').Select(s => s.Trim().Replace(delim.ToString(), "")).ToList();
+
+        return new()
+        {
+            Title        = _title,
+            Description  = _description,
+            ProblemType  = _problemType,
+            Alphabet     = _alphabet.Trim(),
+            InitialState = _initialState.Trim(),
+            AcceptState  = _acceptState.Trim(),
+            RejectState  = _rejectState.Trim(),
+            Blank        = string.IsNullOrEmpty(_blank) ? '_' : _blank[0],
+            Delimiter    = delim,
+            StartHead    = _startHead,
+            SampleInputs = inputs,
+            SampleInput  = TapeEngine.FormatTapeInput(inputs, delim),
+            Rules        = _rows
+                .Where(r => !string.IsNullOrWhiteSpace(r.State) && !string.IsNullOrWhiteSpace(r.Read))
+                .Select(r => new TransitionRule(
+                    r.State.Trim(),
+                    string.IsNullOrEmpty(r.Read)  ? '_' : r.Read[0],
+                    r.Next.Trim(),
+                    string.IsNullOrEmpty(r.Write) ? '_' : r.Write[0],
+                    r.Move switch { "L" => Move.Left, "R" => Move.Right, _ => Move.Stay }
+                ))
+                .ToList(),
+        };
+    }
+
+    /// <summary>Build a definition for the graph preview (no need to validate fully).</summary>
+    private MachineDefinition BuildPreview() => BuildDefinition();
+
+    private void AddRow()   => _rows.Add(new Row());
+    private void RemoveRow(Row r) { _rows.Remove(r); Validate(); }
+
+    private void Validate(ChangeEventArgs? _ = null)
+    {
+        _duplicates.Clear();
+        var seen = new HashSet<(string, string)>();
+        foreach (var r in _rows)
+        {
+            if (string.IsNullOrWhiteSpace(r.State) || string.IsNullOrWhiteSpace(r.Read)) continue;
+            var key = (r.State.Trim(), r.Read);
+            if (!seen.Add(key)) _duplicates.Add(key);
+        }
+    }
+
+    private void SendToVisualizer()
+    {
+        var def = BuildDefinition();
+        MachineState.Select(def, _sampleInput);
+        Nav.NavigateTo("/");
+    }
+
+    private long? _savedId;
+
+    private async Task SaveAsync()
+    {
+        _isSaving = true;
+        _banner   = "";
+        try
+        {
+            var def = BuildDefinition();
+            var check = MachineValidator.Validate(def);
+            if (check.Errors.Count > 0)
+            {
+                _banner      = $"Can't save yet: {check.Errors[0]}";
+                _bannerClass = "error";
+                return;
+            }
+
+            // The first save creates the machine; later saves of the same machine update it.
+            string? err;
+            SavedMachineRecord? saved = null;
+            if (_savedId is long existingId)
+            {
+                err = (await Supabase.UpdateMachineAsync(existingId, def)).Error;
+            }
+            else
+            {
+                (saved, err) = await Supabase.SaveMachineAsync(def);
+                _savedId = saved?.Id;
+            }
+
+            if (err is null && def.Rules.Count >= 4)
+                await Supabase.RecordMissionAsync("build_own");
+            if (err is not null)
+            {
+                _banner      = $"Save failed: {err}";
+                _bannerClass = "error";
+            }
+            else
+            {
+                _banner      = $"Saved \"{def.Title}\" to Supabase (id {saved?.Id}).";
+                _bannerClass = "ok";
+            }
+        }
+        finally { _isSaving = false; }
     }
 }
+

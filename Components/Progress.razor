@@ -1,44 +1,202 @@
 @page "/progress"
+@using TuringMachineVisualizer.Core
+@using TuringMachineVisualizer.Models
+@using TuringMachineVisualizer.Services
+@inject SupabaseService Supabase
+@inject MachineStateService MachineState
+@inject NavigationManager Nav
+@implements IDisposable
 
-<PageTitle>Quest log</PageTitle>
+<PageTitle>Quest log — Turing Studio</PageTitle>
 
 <div class="stage">
     <div class="page-head">
         <h1>Quest log</h1>
-        <p class="muted">Preview layout with sample data. It will read from your saved runs once tracking is connected.</p>
+        <p class="muted">Live telemetry from your saved machines, solver runs, and server-verified XP.</p>
     </div>
 
-    <div class="panel level">
-        <span class="lv">3</span>
-        <div>
-            <h3>Tape runner</h3>
-            <span class="muted mono">640 / 1000 XP</span>
+    @if (!Supabase.IsAuthenticated)
+    {
+        <div class="panel empty">
+            <p>Sign in to track your level, streak, saved machines, and missions.</p>
+            <a href="auth"><button type="button" class="primary">Sign in</button></a>
         </div>
-        <div class="bar" role="progressbar" aria-valuenow="64" aria-valuemin="0" aria-valuemax="100"><i style="width:64%"></i></div>
-        <span class="badge warn">3-day streak</span>
-    </div>
-
-    <div class="panel">
-        <h3>Missions</h3>
-        @foreach (var m in _missions)
-        {
-            <div class="mission">
-                <div><b>@m.Title</b><div class="muted">@m.Detail</div></div>
-                <span class="badge @(m.Done ? "ok" : "live")">@(m.Done ? "Cleared" : $"+{m.Xp} XP")</span>
-                <div class="bar"><i style="width:@(m.Percent)%"></i></div>
+    }
+    else if (Supabase.Quest is not { } q)
+    {
+        <div class="panel empty" role="status">
+            @if (Supabase.QuestError is { } err)
+            {
+                <p class="bad">@err</p>
+                <button type="button" @onclick="SyncAllAsync">Try again</button>
+            }
+            else
+            {
+                <p>Loading your progress...</p>
+            }
+        </div>
+    }
+    else
+    {
+        @* ── Level & XP Bar ── *@
+        <div class="panel level">
+            <span class="lv">@q.Level</span>
+            <div>
+                <h3>Level @q.Level</h3>
+                <span class="muted mono">@q.XpIntoLevel / @QuestLog.XpPerLevel XP</span>
             </div>
-        }
-    </div>
+            <div class="bar" role="progressbar" aria-valuenow="@q.XpIntoLevel" aria-valuemin="0" aria-valuemax="@QuestLog.XpPerLevel">
+                <i style="width:@(q.XpIntoLevel * 100 / QuestLog.XpPerLevel)%"></i>
+            </div>
+            <span class="badge warn">@(q.Streak)-day streak</span>
+            <button type="button" class="ghost" @onclick="SyncAllAsync" disabled="@_syncing">
+                @(_syncing ? "Syncing…" : "↻ Sync")
+            </button>
+        </div>
+
+        @* ── Live Telemetry HUD ── *@
+        <div class="hud panel">
+            <div class="stat"><span>Saved machines</span><b class="live">@_machines.Count</b></div>
+            <div class="stat"><span>Solver runs</span><b class="live">@_runs.Count</b></div>
+            <div class="stat"><span>Missions cleared</span><b class="ok">@q.Missions.Count(m => m.Done) / @q.Missions.Count</b></div>
+            <div class="stat"><span>Total XP</span><b class="warn">@q.Xp</b></div>
+        </div>
+
+        @* ── Dynamic Missions ── *@
+        <div class="panel">
+            <h3>Missions</h3>
+            @foreach (var m in q.Missions)
+            {
+                <div class="mission">
+                    <div>
+                        <b>@m.Title</b>
+                        <div class="muted">@m.Detail</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:.5rem">
+                        <span class="badge @(m.Done ? "ok" : "live")">
+                            @(m.Done ? "Cleared" : $"{m.Progress}/{m.Target} · +{m.Xp} XP")
+                        </span>
+                        @if (!m.Done)
+                        {
+                            <button type="button" class="ghost" @onclick="() => GoToMission(m.Id)">
+                                @MissionActionLabel(m.Id)
+                            </button>
+                        }
+                    </div>
+                    <div class="bar"><i style="width:@(m.Done ? 100 : m.Percent)%"></i></div>
+                </div>
+            }
+        </div>
+
+        @* ── 6 Problem Types Coverage ── *@
+        <div class="panel">
+            <h3>Problem types &amp; saved coverage</h3>
+            <div class="grid">
+                @foreach (var pt in Enum.GetValues<ProblemType>())
+                {
+                    var builtIn = Presets.All.Where(p => p.ProblemType == pt).ToList();
+                    var savedCount = _machines.Count(m => m.ToDefinition().ProblemType == pt);
+                    <div class="panel card" style="display:grid;gap:.45rem">
+                        <div class="summary-top">
+                            <span class="badge @(savedCount > 0 ? "ok" : "live")">@ProblemTypeInfo.ShortLabel(pt)</span>
+                            <span class="mono muted" style="font-size:.74rem">@savedCount saved · @builtIn.Count presets</span>
+                        </div>
+                        @if (builtIn.Count > 0)
+                        {
+                            <button type="button" class="ghost" style="margin-top:.2rem" @onclick="() => LaunchPreset(builtIn[0])">
+                                ▶ Try @builtIn[0].Title.Split('(')[0].Trim()
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+
+        @* ── Recent Solver Runs ── *@
+        <div class="panel">
+            <h3>Recent solver runs</h3>
+            @if (_runs.Count == 0)
+            {
+                <div class="empty">No solver runs recorded yet. Try the Problem Solvers page.</div>
+            }
+            else
+            {
+                <ol class="log">
+                    @foreach (var r in _runs.Take(6))
+                    {
+                        <li><span class="live">[@r.SolverType]</span> @r.InputPayload</li>
+                    }
+                </ol>
+            }
+        </div>
+    }
 </div>
 
 @code {
-    private record Mission(string Title, string Detail, int Xp, int Percent, bool Done);
+    private List<SavedMachineRecord> _machines = new();
+    private List<SolverRunRecord> _runs = new();
+    private bool _syncing;
 
-    private readonly Mission[] _missions =
+    protected override async Task OnInitializedAsync()
     {
-        new("First run", "Run the a/b inverter to acceptance.", 100, 100, true),
-        new("Build your own", "Save a custom machine with at least 4 rules.", 250, 50, false),
-        new("Regex to NFA", "Convert 3 regular expressions into automata.", 300, 33, false),
-        new("Grammar check", "Analyze a context-free grammar.", 200, 0, false)
+        Supabase.AuthStateChanged += Refresh;
+        Supabase.ProgressChanged += Refresh;
+        if (Supabase.IsAuthenticated)
+            await SyncAllAsync();
+    }
+
+    private async Task SyncAllAsync()
+    {
+        if (!Supabase.IsAuthenticated || _syncing) return;
+        _syncing = true;
+        try
+        {
+            await Supabase.RefreshQuestAsync();
+            var (machines, _) = await Supabase.GetMyMachinesAsync();
+            var (runs, _)     = await Supabase.GetRecentRunsAsync(20);
+            _machines = machines;
+            _runs     = runs;
+
+            // Auto-sync build_own if user already saved a custom machine with >= 4 rules
+            var buildOwn = Supabase.Quest?.Missions.FirstOrDefault(m => m.Id == "build_own");
+            if (buildOwn is not null && !buildOwn.Done &&
+                _machines.Any(m => m.ToDefinition().Rules.Count >= 4))
+            {
+                await Supabase.RecordMissionAsync("build_own");
+            }
+        }
+        finally { _syncing = false; }
+    }
+
+    private void GoToMission(string id) => Nav.NavigateTo(id switch
+    {
+        "first_run"     => "/",
+        "build_own"     => "/rules",
+        "regex_nfa"     => "/solvers",
+        "grammar_check" => "/solvers",
+        _               => "/",
+    });
+
+    private static string MissionActionLabel(string id) => id switch
+    {
+        "first_run"     => "▶ Run",
+        "build_own"     => "✎ Build",
+        "regex_nfa"     => "⌬ Solve",
+        "grammar_check" => "⌬ Analyze",
+        _               => "▶ Go",
     };
+
+    private void LaunchPreset(MachineDefinition def)
+    {
+        MachineState.Select(def);
+        Nav.NavigateTo("/");
+    }
+
+    private void Refresh() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Supabase.AuthStateChanged -= Refresh;
+        Supabase.ProgressChanged -= Refresh;
+    }
 }

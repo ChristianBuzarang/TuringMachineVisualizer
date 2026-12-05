@@ -1,23 +1,28 @@
 ﻿<div class="top-row">
-    <a class="navbar-brand" href="">
-        <span class="logo-mark">TM</span>
-        <span>Turing Studio</span>
+    <a class="navbar-brand" href="" @onclick="HandleNavigate">
+        <span class="brand-badge">TM</span>
+        <span class="brand-title">Turing Studio</span>
     </a>
-    <button type="button" title="Navigation menu" class="navbar-toggler" @onclick="ToggleNavMenu">☰</button>
 </div>
 
-<div class="@NavMenuCssClass nav-scrollable" @onclick="ToggleNavMenu">
+<div class="nav-scrollable">
+    <div class="rail-section-label">Explore</div>
     <nav class="nav-links">
-        <NavLink class="nav-link" href="" Match="NavLinkMatch.All"><span class="ico">▶</span>Visualizer</NavLink>
-        <NavLink class="nav-link" href="rules"><span class="ico">✎</span>Rule editor &amp; presets</NavLink>
-        <NavLink class="nav-link" href="solvers"><span class="ico">⌬</span>Problem solvers</NavLink>
-        <NavLink class="nav-link" href="progress"><span class="ico">★</span>Quest log</NavLink>
-        <NavLink class="nav-link" href="auth"><span class="ico">◉</span>Account</NavLink>
+        <NavLink class="nav-link" href="" Match="NavLinkMatch.All" @onclick="HandleNavigate"><span class="ico">[01] </span><span>Visualizer</span></NavLink>
+        <NavLink class="nav-link" href="rules" @onclick="HandleNavigate"><span class="ico">[02] </span><span>Rule Editor</span></NavLink>
+        <NavLink class="nav-link" href="solvers" @onclick="HandleNavigate"><span class="ico">[03] </span><span>Problem Solvers</span></NavLink>
+        <NavLink class="nav-link" href="progress" @onclick="HandleNavigate"><span class="ico">[04] </span><span>Quest Log</span></NavLink>
+        <NavLink class="nav-link" href="auth" @onclick="HandleNavigate"><span class="ico">[05] </span><span>Account</span></NavLink>
     </nav>
+
+    <div class="rail-footer">
+        <div><span class="pulse-dot"></span>Engine Ready</div>
+        <div class="muted mono" style="font-size:.72rem">Single-Tape · Delimiter #</div>
+    </div>
 </div>
 
 @code {
-    private bool collapseNavMenu = true;
-    private string? NavMenuCssClass => collapseNavMenu ? "collapse" : null;
-    private void ToggleNavMenu() => collapseNavMenu = !collapseNavMenu;
+    [Parameter] public EventCallback OnNavigate { get; set; }
+
+    private Task HandleNavigate() => OnNavigate.InvokeAsync();
 }

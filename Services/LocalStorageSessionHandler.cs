@@ -31,17 +31,17 @@ public sealed class LocalStorageSessionHandler : IGotrueSessionPersistence<Sessi
 
     public async Task<Session?> LoadSessionAsync()
     {
-        var json = await _js.InvokeAsync<string?>("localStorage.getItem", StorageKey);
-        if (string.IsNullOrWhiteSpace(json))
-            return null;
-
         try
         {
+            var json = await _js.InvokeAsync<string?>("localStorage.getItem", StorageKey);
+            if (string.IsNullOrWhiteSpace(json))
+                return null;
+
             return JsonSerializer.Deserialize<Session>(json);
         }
         catch
         {
-            await _js.InvokeVoidAsync("localStorage.removeItem", StorageKey);
+            try { await _js.InvokeVoidAsync("localStorage.removeItem", StorageKey); } catch { }
             return null;
         }
     }

@@ -1,0 +1,376 @@
+@using TuringMachineVisualizer.Core
+@using Microsoft.AspNetCore.Components.Rendering
+
+@* ─── State-Transition Graph (pure SVG, collision-avoiding edge routing) ───── *@
+
+<div class="graph-wrap panel">
+    <h3>State graph</h3>
+    @if (Definition is null || !Definition.Rules.Any())
+    {
+        <div class="empty">Add rules to see the graph.</div>
+    }
+    else
+    {
+        <svg class="state-graph"
+             viewBox="@($"{F(_minX)} {F(_minY)} {F(_w)} {F(_h)}")"
+             xmlns="http://www.w3.org/2000/svg"
+             aria-label="State transition graph">
+
+            <defs>
+                <marker id="arrowhead" markerWidth="8" markerHeight="6"
+                        refX="7.2" refY="3" orient="auto">
+                    <polygon points="0 0.5, 8 3, 0 5.5" fill="#181826" />
+                </marker>
+                <marker id="arrowhead-active" markerWidth="8" markerHeight="6"
+                        refX="7.2" refY="3" orient="auto">
+                    <polygon points="0 0.5, 8 3, 0 5.5" fill="#8b8df8" />
+                </marker>
+            </defs>
+
+            @* ── edges ── *@
+            @foreach (var edge in _renderedEdges)
+            {
+                bool active = LastRule is not null
+                    && LastRule.State     == edge.FromState
+                    && LastRule.NextState == edge.ToState
+                    && edge.Labels.Any(l => l.Read == LastRule.Read);
+
+                var stroke = active ? "#8b8df8" : "#181826";
+                var marker = active ? "url(#arrowhead-active)" : "url(#arrowhead)";
+                var lblCls = active ? "edge-label active" : "edge-label";
+
+                <path d="@edge.Path"
+                      fill="none"
+                      stroke="@stroke"
+                      stroke-width="@(active ? "2.2" : "1.6")"
+                      stroke-linecap="round"
+                      marker-end="@marker" />
+                @SvgText(F(edge.LabelX), F(edge.LabelY), "middle", lblCls, edge.LabelText)
+            }
+
+            @* ── nodes ── *@
+            @foreach (var (name, node) in _nodes)
+            {
+                bool isActive  = CurrentState == name;
+                bool isAccept  = name == Definition.AcceptState;
+                bool isReject  = name == Definition.RejectState;
+                bool isInitial = name == Definition.InitialState;
+
+                string nodeClass = isActive ? "node active"
+                                 : isAccept ? "node accept"
+                                 : isReject ? "node reject"
+                                 :            "node";
+
+                <g class="@nodeClass">
+                    @if (isAccept)
+                    {
+                        <circle cx="@F(node.X)" cy="@F(node.Y)" r="@F(NodeR + 5)"
+                                fill="none" stroke="var(--mint)" stroke-width="1.5" />
+                    }
+                    <circle cx="@F(node.X)" cy="@F(node.Y)" r="@F(NodeR)"
+                            class="node-circle"
+                            fill="@NodeFill(isActive, isAccept, isReject)"
+                            stroke="@NodeStroke(isActive, isAccept, isReject)"
+                            stroke-width="2" />
+                    @if (isReject)
+                    {
+                        double d2 = NodeR * 0.52;
+                        <line x1="@F(node.X-d2)" y1="@F(node.Y-d2)"
+                              x2="@F(node.X+d2)" y2="@F(node.Y+d2)"
+                              stroke="var(--hot)" stroke-width="1.8" opacity="0.55" />
+                        <line x1="@F(node.X+d2)" y1="@F(node.Y-d2)"
+                              x2="@F(node.X-d2)" y2="@F(node.Y+d2)"
+                              stroke="var(--hot)" stroke-width="1.8" opacity="0.55" />
+                    }
+                    @SvgText(F(node.X), F(node.Y + 4), "middle", "node-label", name)
+                    @if (isInitial)
+                    {
+                        <line x1="@F(node.X - NodeR - 26)" y1="@F(node.Y)"
+                              x2="@F(node.X - NodeR - 2)"  y2="@F(node.Y)"
+                              stroke="var(--cyan)" stroke-width="1.8"
+                              marker-end="url(#arrowhead-active)" />
+                    }
+                </g>
+            }
+        </svg>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public MachineDefinition? Definition { get; set; }
+    [Parameter] public string CurrentState { get; set; } = "";
+    [Parameter] public TransitionRule? LastRule { get; set; }
+
+    private const double NodeR   = 26;
+    private const double Padding = 64;
+
+    private double _minX = 0;
+    private double _minY = 0;
+    private double _w    = 600;
+    private double _h    = 260;
+
+    private Dictionary<string, (double X, double Y)> _nodes = new();
+    private List<RenderedEdge> _renderedEdges = new();
+
+    private record EdgeModel(
+        string FromState,
+        string ToState,
+        bool IsSelfLoop,
+        List<TransitionRule> Labels,
+        string LabelText);
+
+    private record RenderedEdge(
+        string FromState,
+        string ToState,
+        List<TransitionRule> Labels,
+        string LabelText,
+        string Path,
+        double LabelX,
+        double LabelY);
+
+    protected override void OnParametersSet()
+    {
+        if (Definition is null) return;
+        BuildLayout();
+    }
+
+    private void BuildLayout()
+    {
+        var rules = Definition!.Rules;
+
+        // ── Collect unique states, initial first ──────────────────────────────
+        var stateSet = new LinkedList<string>();
+        stateSet.AddLast(Definition.InitialState);
+        foreach (var r in rules)
+        {
+            if (!stateSet.Contains(r.State))     stateSet.AddLast(r.State);
+            if (!stateSet.Contains(r.NextState)) stateSet.AddLast(r.NextState);
+        }
+        if (!stateSet.Contains(Definition.AcceptState)) stateSet.AddLast(Definition.AcceptState);
+        if (!stateSet.Contains(Definition.RejectState)) stateSet.AddLast(Definition.RejectState);
+
+        var states = stateSet.ToList();
+
+        // ── BFS level assignment ──────────────────────────────────────────────
+        var level = new Dictionary<string, int> { [Definition.InitialState] = 0 };
+        var queue = new Queue<string>();
+        queue.Enqueue(Definition.InitialState);
+
+        while (queue.Count > 0)
+        {
+            var s = queue.Dequeue();
+            foreach (var r in rules.Where(r => r.State == s && !level.ContainsKey(r.NextState)))
+            {
+                level[r.NextState] = level[s] + 1;
+                queue.Enqueue(r.NextState);
+            }
+        }
+
+        int maxLevel = level.Values.DefaultIfEmpty(0).Max();
+        foreach (var st in states)
+            if (!level.ContainsKey(st))
+                level[st] = maxLevel + 1;
+
+        var byLevel = states.GroupBy(s => level[s]).OrderBy(g => g.Key).ToList();
+
+        int cols     = byLevel.Count;
+        double colW  = 185;
+        double rowH  = 115;
+        double maxRows = byLevel.Max(g => g.Count());
+        double baseH = Math.Max(maxRows * rowH + 2 * Padding, 220);
+
+        _nodes = new();
+        for (int col = 0; col < cols; col++)
+        {
+            var group = byLevel[col].ToList();
+            int rows  = group.Count;
+            for (int row = 0; row < rows; row++)
+            {
+                double x = Padding + col * colW + colW / 2;
+                double y = Padding + (row + 0.5) * (baseH - 2 * Padding) / rows;
+                _nodes[group[row]] = (x, y);
+            }
+        }
+
+        // ── Group multi-label transitions ─────────────────────────────────────
+        var edgeMap = new Dictionary<(string, string), List<TransitionRule>>();
+        foreach (var r in rules)
+        {
+            var key = (r.State, r.NextState);
+            if (!edgeMap.ContainsKey(key)) edgeMap[key] = new();
+            edgeMap[key].Add(r);
+        }
+
+        var rawEdges = edgeMap.Select(kv =>
+            new EdgeModel(
+                kv.Key.Item1,
+                kv.Key.Item2,
+                kv.Key.Item1 == kv.Key.Item2,
+                kv.Value,
+                string.Join(", ", kv.Value.Select(FormatLabel)))
+        ).ToList();
+
+        // ── Route edges & track bounding box ──────────────────────────────────
+        double minX = _nodes.Values.Min(p => p.X) - NodeR - 45;
+        double maxX = _nodes.Values.Max(p => p.X) + NodeR + 45;
+        double minY = _nodes.Values.Min(p => p.Y) - NodeR - 45;
+        double maxY = _nodes.Values.Max(p => p.Y) + NodeR + 45;
+
+        _renderedEdges = new();
+
+        foreach (var e in rawEdges)
+        {
+            if (e.IsSelfLoop)
+            {
+                var n = _nodes[e.FromState];
+                // Attach directly to upper-left (-125°) and upper-right (-55°) of circle
+                double sx = n.X - NodeR * 0.57;
+                double sy = n.Y - NodeR * 0.82;
+                double ex = n.X + NodeR * 0.57;
+                double ey = n.Y - NodeR * 0.82 - 1.5;
+
+                double c1x = n.X - 28, c1y = n.Y - NodeR - 44;
+                double c2x = n.X + 28, c2y = n.Y - NodeR - 44;
+
+                string path = $"M {F(sx)},{F(sy)} C {F(c1x)},{F(c1y)} {F(c2x)},{F(c2y)} {F(ex)},{F(ey)}";
+                double lx   = n.X;
+                double ly   = n.Y - NodeR - 40;
+
+                minY = Math.Min(minY, ly - 16);
+                _renderedEdges.Add(new(e.FromState, e.ToState, e.Labels, e.LabelText, path, lx, ly));
+            }
+            else
+            {
+                var from = _nodes[e.FromState];
+                var to   = _nodes[e.ToState];
+                bool hasReverse = rawEdges.Any(o => o.FromState == e.ToState && o.ToState == e.FromState);
+
+                double dx = to.X - from.X, dy = to.Y - from.Y;
+                double len = Math.Max(Math.Sqrt(dx * dx + dy * dy), 0.001);
+                double ux = dx / len, uy = dy / len;
+                // Normal vector (pointing "up" when going left-to-right)
+                double nx = uy, ny = -ux;
+
+                // Pick smallest curve offset that avoids every intermediate node
+                double[] candidates = hasReverse
+                    ? [36, -36, 80, -80, 125, -125, 170, -170]
+                    : [0, 70, -70, 115, -115, 160, -160];
+
+                double chosen = candidates[^1];
+                foreach (double cand in candidates)
+                {
+                    double ctrlX = (from.X + to.X) / 2 + nx * cand;
+                    double ctrlY = (from.Y + to.Y) / 2 + ny * cand;
+                    if (!HitsAnyNode(e.FromState, e.ToState, from, (ctrlX, ctrlY), to))
+                    {
+                        chosen = cand;
+                        break;
+                    }
+                }
+
+                double cx = (from.X + to.X) / 2 + nx * chosen;
+                double cy = (from.Y + to.Y) / 2 + ny * chosen;
+
+                // Start & end on circle perimeter along curve tangents
+                double stx = cx - from.X, sty = cy - from.Y;
+                double stLen = Math.Max(Math.Sqrt(stx * stx + sty * sty), 0.001);
+                double sx = from.X + (stx / stLen) * NodeR;
+                double sy = from.Y + (sty / stLen) * NodeR;
+
+                double etx = to.X - cx, ety = to.Y - cy;
+                double etLen = Math.Max(Math.Sqrt(etx * etx + ety * ety), 0.001);
+                double ex = to.X - (etx / etLen) * (NodeR + 1.5);
+                double ey = to.Y - (ety / etLen) * (NodeR + 1.5);
+
+                string path = Math.Abs(chosen) < 0.1
+                    ? $"M {F(sx)},{F(sy)} L {F(ex)},{F(ey)}"
+                    : $"M {F(sx)},{F(sy)} Q {F(cx)},{F(cy)} {F(ex)},{F(ey)}";
+
+                // Exact quadratic Bezier midpoint B(0.5)
+                double mx = 0.25 * sx + 0.5 * cx + 0.25 * ex;
+                double my = 0.25 * sy + 0.5 * cy + 0.25 * ey;
+
+                // Offset label slightly away from the line
+                double sign = chosen < 0 ? -1 : 1;
+                double lx = mx + nx * (12 * sign);
+                double ly = my + ny * (12 * sign);
+                if (Math.Abs(chosen) < 0.1)
+                {
+                    lx = mx + nx * 12;
+                    ly = my + ny * 12;
+                }
+
+                minX = Math.Min(minX, Math.Min(mx, lx) - 40);
+                maxX = Math.Max(maxX, Math.Max(mx, lx) + 40);
+                minY = Math.Min(minY, Math.Min(my, ly) - 22);
+                maxY = Math.Max(maxY, Math.Max(my, ly) + 22);
+
+                _renderedEdges.Add(new(e.FromState, e.ToState, e.Labels, e.LabelText, path, lx, ly));
+            }
+        }
+
+        _minX = minX;
+        _minY = minY;
+        _w    = Math.Max(maxX - minX, 300);
+        _h    = Math.Max(maxY - minY, 200);
+    }
+
+    private bool HitsAnyNode(
+        string fromKey,
+        string toKey,
+        (double X, double Y) p0,
+        (double X, double Y) p1,
+        (double X, double Y) p2)
+    {
+        const double clearance = NodeR + 20;
+        foreach (var (key, n) in _nodes)
+        {
+            if (key == fromKey || key == toKey) continue;
+            // Sample quadratic Bezier at 9 interior points
+            for (int i = 1; i <= 9; i++)
+            {
+                double t  = i / 10.0;
+                double mt = 1 - t;
+                double bx = mt * mt * p0.X + 2 * mt * t * p1.X + t * t * p2.X;
+                double by = mt * mt * p0.Y + 2 * mt * t * p1.Y + t * t * p2.Y;
+                double d2 = (bx - n.X) * (bx - n.X) + (by - n.Y) * (by - n.Y);
+                if (d2 < clearance * clearance)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static RenderFragment SvgText(string x, string y, string anchor, string cssClass, string content)
+        => builder =>
+        {
+            builder.OpenElement(0, "text");
+            builder.AddAttribute(1, "x", x);
+            builder.AddAttribute(2, "y", y);
+            builder.AddAttribute(3, "text-anchor", anchor);
+            builder.AddAttribute(4, "class", cssClass);
+            builder.AddContent(5, content);
+            builder.CloseElement();
+        };
+
+    private static string FormatLabel(TransitionRule r)
+    {
+        string dir = r.Move switch { Move.Left => "L", Move.Right => "R", _ => "S" };
+        return $"{r.Read}/{r.Write},{dir}";
+    }
+
+    private static string F(double v)
+        => v.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string NodeFill(bool active, bool accept, bool reject)
+        => active ? "#e4e5ff"
+         : accept ? "#d1fae5"
+         : reject ? "#ffe4e6"
+         :          "#ffffff";
+
+    private static string NodeStroke(bool active, bool accept, bool reject)
+        => active ? "#8b8df8"
+         : accept ? "#10b981"
+         : reject ? "#f43f5e"
+         :          "#181826";
+}
