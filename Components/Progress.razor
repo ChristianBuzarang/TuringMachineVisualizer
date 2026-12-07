@@ -170,11 +170,11 @@
 
     private void GoToMission(string id) => Nav.NavigateTo(id switch
     {
-        "first_run"     => "/",
-        "build_own"     => "/rules",
-        "regex_nfa"     => "/solvers",
-        "grammar_check" => "/solvers",
-        _               => "/",
+        "first_run"     => "",
+        "build_own"     => "rules",
+        "regex_nfa"     => "solvers",
+        "grammar_check" => "solvers",
+        _               => "",
     });
 
     private static string MissionActionLabel(string id) => id switch
@@ -189,7 +189,7 @@
     private void LaunchPreset(MachineDefinition def)
     {
         MachineState.Select(def);
-        Nav.NavigateTo("/");
+        Nav.NavigateTo("");
     }
 
     private void Refresh() => InvokeAsync(StateHasChanged);

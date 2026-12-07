@@ -443,6 +443,37 @@ button.tab.on{
   *{transition:none!important;animation:none!important}
 }
 
+/* ─── Blazor WASM Loading Spinner ────────────────────────────────────────── */
+.loading-progress{
+  position:relative;
+  display:block;
+  width:5.5rem;
+  height:5.5rem;
+  margin:22vh auto 1rem auto;
+}
+.loading-progress circle{
+  fill:none;
+  stroke:#e4e5ff;
+  stroke-width:0.55rem;
+  transform-origin:50% 50%;
+  transform:rotate(-90deg);
+}
+.loading-progress circle:last-child{
+  stroke:#8b8df8;
+  stroke-linecap:round;
+  stroke-dasharray:calc(3.141 * var(--blazor-load-percentage, 25%) * 0.8), 500%;
+  transition:stroke-dasharray 0.08s ease-in-out;
+}
+.loading-progress-text{
+  position:relative;
+  text-align:center;
+  font:700 .95rem var(--hud);
+  color:var(--ink);
+}
+.loading-progress-text::after{
+  content:var(--blazor-load-percentage-text, "Loading Turing Studio...");
+}
+
 /* ─── Blazor unhandled error banner (hidden unless Blazor activates it) ── */
 #blazor-error-ui{
   background:#ffe4e6;

@@ -223,13 +223,13 @@ else
     private void OpenInVisualizer(MachineDefinition def)
     {
         MachineState.Select(def);
-        Nav.NavigateTo("/");
+        Nav.NavigateTo("");
     }
 
     private void OpenInEditor(MachineDefinition def)
     {
         MachineState.Select(def);
-        Nav.NavigateTo("/rules");
+        Nav.NavigateTo("rules");
     }
 
     private async Task DeleteMachineAsync(long id)
@@ -289,7 +289,8 @@ else
                 return;
             }
 
-            Nav.NavigateTo("/");
+            // Stay on the Account page after signing in so the user sees their profile & saved machines.
+            _password = "";
         }
         finally
         {

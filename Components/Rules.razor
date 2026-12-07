@@ -139,7 +139,7 @@
             }
             else
             {
-                <button type="button" class="ghost" @onclick='() => Nav.NavigateTo("/auth")'>Sign in to save</button>
+                <button type="button" class="ghost" @onclick='() => Nav.NavigateTo("auth")'>Sign in to save</button>
             }
         </div>
 
@@ -293,7 +293,7 @@
     {
         var def = BuildDefinition();
         MachineState.Select(def, _sampleInput);
-        Nav.NavigateTo("/");
+        Nav.NavigateTo("");
     }
 
     private long? _savedId;

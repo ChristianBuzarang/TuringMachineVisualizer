@@ -78,6 +78,15 @@ create index if not exists saved_machines_user_active
   on public.saved_machines (user_id, updated_at desc) where deleted_at is null;
 create index if not exists solver_runs_user_recent on public.solver_runs (user_id, id desc);
 
+-- Ensure saved_machines.user_id and solver_runs.user_id reference auth.users(id),
+-- in case an earlier v1 schema pointed them at public.users(id).
+alter table public.saved_machines drop constraint if exists saved_machines_user_id_fkey;
+alter table public.saved_machines add constraint saved_machines_user_id_fkey
+  foreign key (user_id) references auth.users(id) on delete cascade;
+alter table public.solver_runs drop constraint if exists solver_runs_user_id_fkey;
+alter table public.solver_runs add constraint solver_runs_user_id_fkey
+  foreign key (user_id) references auth.users(id) on delete cascade;
+
 -- ───────── triggers ─────────
 create or replace function public.set_updated_at() returns trigger
 language plpgsql as $$ begin new.updated_at = now(); return new; end $$;

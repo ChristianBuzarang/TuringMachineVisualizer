@@ -409,6 +409,8 @@ public sealed class SupabaseService
         // 42501 = the table exists but the signed-in role has no GRANT on it.
         if (Has("42501") || Has("permission denied"))
             return "The database is missing permissions. Run database/schema.sql in the Supabase SQL editor (its GRANT section), then try again.";
+        if (Has("23503") || Has("saved_machines_user_id_fkey"))
+            return "Database foreign key mismatch (saved_machines_user_id_fkey). Re-run database/schema.sql in the Supabase SQL Editor to point saved_machines.user_id to auth.users(id).";
         if (Has("invalid login"))
             return "Email or password is incorrect.";
         if (Has("already registered") || Has("already exists"))
